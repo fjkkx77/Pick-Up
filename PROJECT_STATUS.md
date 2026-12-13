@@ -5,6 +5,8 @@
 
 ## 现状
 
+SyncClient 1.3.0 与 api/sync.js 配套。将旧的先读再写升级到同一次 Lua 脚本内核对并写入，旧版本写入返回 409 后由客户端合并。旧逻辑 10 个同版本并发写入都返回成功但只剩一条，现同版本只允许一次成功。 仅在同一空间有完整快照且版本与写入时间均相同时省去重复下载，仍执行本地合并和补传。旧客户端始终获取完整数据。
+
 - **已上线**：https://pick-up-inky.vercel.app/ （Vercel 项目 `pick-up`，团队 `goghv739-9607s-projects`，已关联 GitHub，push 即部署——2026-09-24 实测自动部署生效）
 - 仓库：`fjkkx77/Pick-Up`（public），本地 `Desktop\AI\VibeCoding\接着来\`，分支 `main`
 - 自有域名 `jd.wbztl.xyz`：**Vercel 侧已加好，DNSPod 的 CNAME 还没加**（值见 README 末尾）
@@ -67,3 +69,9 @@
 
 - **别在工作区直接 `vercel deploy`**：`vercel link` 会在工作区生成 `.env.local`（已 gitignore，本次已删）。手动部署从 `git archive HEAD | tar -x` 的干净导出里跑，并先删掉导出目录里被 link 生成的 `.env.local`。
 - `.vercelignore` 排除了 `tests/ui`、`docs`、`.env*`；部署后核 `/.env.local` 应 404。
+
+### 2026-12-13 多设备同步升级
+
+SyncClient 1.3.0 与 api/sync.js 配套。将旧的先读再写升级到同一次 Lua 脚本内核对并写入，旧版本写入返回 409 后由客户端合并。旧逻辑 10 个同版本并发写入都返回成功但只剩一条，现同版本只允许一次成功。 仅在同一空间有完整快照且版本与写入时间均相同时省去重复下载，仍执行本地合并和补传。旧客户端始终获取完整数据。
+
+升级前提交 `649f814`。如需回退，在独立分支对本次升级提交执行 `git revert <升级提交号>`，验证后沿既有流程发布，不覆盖后续用户数据。新旧站混用、离线后补传和换账号需持续回归。浏览器测试不能替代 iPhone 真机验收。

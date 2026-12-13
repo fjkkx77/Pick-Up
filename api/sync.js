@@ -41,6 +41,7 @@ async function redis(command){
     throw new Error("存储服务返回 " + r.status + " " + t.slice(0, 200));
   }
   const j = await r.json();
+  if (j.error || !Object.prototype.hasOwnProperty.call(j, 'result')) throw new Error('云端读取失败');
   return j.result;
 }
 
@@ -62,6 +63,33 @@ function send(res, status, obj){
   res.end(JSON.stringify(obj));
 }
 
+// SyncClient 1.3.0：未携带完整快照标记的旧客户端始终读取原格式。
+// 保持同一个 Redis 请求。仅比较既有 JSON 的固定前缀，其他格式退回完整读取。
+const READ_IF_CHANGED = [
+  "local v = redis.call('GET', KEYS[1])",
+  "if not v then return false end",
+  "local a,b = string.match(v, '^{\"version\":(%d+),\"updatedAt\":(%d+),')",
+  "if a == ARGV[1] and b == ARGV[2] then return 'same' end",
+  "return v"
+].join('\n');
+async function readSnapshot(run, key, known) {
+  const tag = typeof known === 'string' && /^([1-9]\d{0,15})-([1-9]\d{0,15})$/.exec(known);
+  const val = await run(tag ? ['EVAL', READ_IF_CHANGED, '1', key, tag[1], tag[2]] : ['GET', key]);
+  if (tag && val === 'same') {
+    return { unchanged: true, version: Number(tag[1]), updatedAt: Number(tag[2]) };
+  }
+  if (val !== null && (typeof val !== 'string' || !val)) throw new Error('云端读取异常');
+  return { val };
+}
+
+const CAS_SCRIPT = [
+  "local cur = redis.call('GET', KEYS[1])",
+  "local v = 0",
+  "if cur then v = tonumber(string.match(cur, '^{\"version\":(%d+)')) or 0 end",
+  "if v ~= tonumber(ARGV[1]) then return {0, v, cur or ''} end",
+  "redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])",
+  "return {1, v + 1}"
+].join("\n");
 module.exports = async (req, res) => {
   try{
     if(req.method === "OPTIONS"){ res.status(204); res.end(); return; }
@@ -76,11 +104,15 @@ module.exports = async (req, res) => {
       const code = cleanCode(raw);
       if(!code) return send(res, 400, { ok: false, error: "同步码只能是 8~64 位的字母、数字、- 或 _" });
 
-      const val = await redis(["GET", keyOf(code)]);
+      const result = await readSnapshot(redis, keyOf(code), req.query.known);
+      if (result.unchanged) return send(res, 200, { ok: true, ...result });
+      const val = result.val;
       if(!val) return send(res, 200, { ok: true, version: 0, doc: { items: [] }, empty: true });
 
       let parsed;
-      try{ parsed = JSON.parse(val); }
+      try{ parsed = JSON.parse(val);
+        if (!Number.isSafeInteger(parsed.version) || !Array.isArray(parsed.items)) throw new Error('invalid');
+      }
       catch(e){ return send(res, 500, { ok: false, error: "服务端数据损坏" }); }
       return send(res, 200, {
         ok: true,
@@ -112,24 +144,15 @@ module.exports = async (req, res) => {
       }
 
       const key = keyOf(code);
-      const cur = await redis(["GET", key]);
-      let curVersion = 0, curDoc = { items: [] };
-      if(cur){
-        try{
-          const p = JSON.parse(cur);
-          curVersion = p.version || 0;
-          curDoc = { items: Array.isArray(p.items) ? p.items : [] };
-        }catch(e){ /* 坏数据直接当作空，让这次写入覆盖掉 */ }
+      const base = body.baseVersion;
+      if (!Number.isSafeInteger(base) || base < 0) return send(res, 400, { ok:false, error:'同步版本无效' });
+      const next = { version: base + 1, updatedAt: Date.now(), items };
+      const r = await redis(['EVAL', CAS_SCRIPT, '1', key, String(base), JSON.stringify(next), String(TTL_SECONDS)]);
+      if (Number(r[0]) !== 1) {
+        const current = r[2] ? JSON.parse(r[2]) : {items: []};
+        if (!Array.isArray(current.items)) throw new Error('云端数据不完整');
+        return send(res, 409, { ok:false, conflict:true, version:Number(r[1]), doc:{items:current.items} });
       }
-
-      const base = Number(body.baseVersion || 0);
-      if(base !== curVersion){
-        /* 另一台设备抢先写了：把最新版还给客户端，让它重新合并后再来一次 */
-        return send(res, 409, { ok: false, conflict: true, version: curVersion, doc: curDoc });
-      }
-
-      const next = { version: curVersion + 1, updatedAt: Date.now(), items };
-      await redis(["SET", key, JSON.stringify(next), "EX", String(TTL_SECONDS)]);
       return send(res, 200, { ok: true, version: next.version, updatedAt: next.updatedAt });
     }
 
