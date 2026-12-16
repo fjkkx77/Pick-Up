@@ -25,8 +25,11 @@ http.createServer(async (q, s) => {
     let result = null;
     if (cmd[0] === 'GET') result = kv[cmd[1]] == null ? null : kv[cmd[1]];
     if (cmd[0] === 'EVAL') {
-      const str = kv[cmd[3]] || null, cur = JSON.parse(str), v = cur ? cur.version : 0;
-      if (cmd.length === 6) result = cur && String(v) === cmd[4] && String(cur.updatedAt) === cmd[5] ? 'same' : str;
+      const str = kv[cmd[3]] ?? null;
+      const tag = str && /^\{"version":(\d+),"updatedAt":(\d+),/.exec(str);
+      const m = str && /^\{"version":(\d+)/.exec(str);
+      const v = m ? Number(m[1]) : 0;
+      if (cmd.length === 6) result = tag && tag[1] === cmd[4] && tag[2] === cmd[5] ? 'same' : str;
       else if (v !== Number(cmd[4])) result = [0, v, str || ''];
       else { kv[cmd[3]] = cmd[5]; result = [1, v + 1]; }
     }
